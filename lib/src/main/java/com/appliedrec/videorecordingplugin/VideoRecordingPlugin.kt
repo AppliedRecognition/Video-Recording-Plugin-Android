@@ -20,6 +20,8 @@ import com.appliedrec.verid3.facecapture.FaceTrackingResult
 import java.io.File
 import kotlin.math.max
 
+internal fun inferStartedAtMs(nowMs: Long, frameTimeMs: Long): Long = nowMs - frameTimeMs
+
 class VideoRecordingPlugin(
     context: Context,
     private val outputFile: File,
@@ -64,12 +66,23 @@ class VideoRecordingPlugin(
         nativeContext = createNativeContext(context.assets)
     }
 
+    fun detectFacialLandmarks(image: Bitmap, faceRoi: RectF): List<PointF>? {
+        val context = nativeContext ?: return null
+        return detectFacialLandmarks(context, image, faceRoi.left, faceRoi.top, faceRoi.width(), faceRoi.height())?.let { landmarks ->
+            val landmarkPoints = mutableListOf<PointF>()
+            for (i in 0 until landmarks.size step 2) {
+                landmarkPoints.add(PointF(landmarks[i], landmarks[i + 1]))
+            }
+            landmarkPoints.toList()
+        }
+    }
+
     override suspend fun processFaceTrackingResult(faceTrackingResult: FaceTrackingResult): VideoRecordingResult? {
         val input = faceTrackingResult.input ?: return null
         val context = nativeContext ?: return null
         inputFrameCount += 1
-        startedAtMs = startedAtMs ?: input.time
-        endedAtMs = input.time
+        startedAtMs = startedAtMs ?: inferStartedAtMs(System.currentTimeMillis(), input.time)
+        endedAtMs = startedAtMs!! + input.time
 
         lastSerialNumber?.let { previous ->
             val gap = input.serialNumber.toLong() - previous.toLong() - 1L
@@ -145,7 +158,7 @@ class VideoRecordingPlugin(
     override suspend fun createFinalResult(): VideoRecordingResult? {
         finalizeEncoder()
 
-        val started = startedAtMs ?: 0L
+        val started = startedAtMs ?: System.currentTimeMillis()
         val ended = endedAtMs ?: started
         val duration = max(0L, ended - started)
         if (inputFrameCount == 0 && finalizationNote == null) {
@@ -228,6 +241,7 @@ class VideoRecordingPlugin(
             return
         }
         finalized = true
+        close()
 
         try {
             val encoder = codec
